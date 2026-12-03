@@ -54,12 +54,49 @@ jobs:
         run: |
           python scripts/make_icons.py
           pyinstaller --noconfirm WriteWise.spec
-          codesign --force --deep --sign - dist/WriteWise.app
+      # Signing + notarization run only when the Apple secrets exist (see docs/MAC_SIGNING.md).
+      # Without them the app is ad-hoc signed and users right-click > Open the first time.
+      - name: Sign app
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          if [ -n "$MACOS_CERT_P12" ]; then
+            KC="$RUNNER_TEMP/build.keychain"; KCPW="$(uuidgen)"
+            echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security create-keychain -p "$KCPW" "$KC"
+            security set-keychain-settings -lut 21600 "$KC"
+            security unlock-keychain -p "$KCPW" "$KC"
+            security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" "$KC"
+            security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+            codesign --force --deep --options runtime --timestamp \
+              --entitlements installer/mac-entitlements.plist --sign "$MACOS_SIGN_IDENTITY" dist/WriteWise.app
+          else
+            codesign --force --deep --sign - dist/WriteWise.app
+          fi
       - name: Build dmg
         run: |
           VER=$(python -c "from writewise import __version__; print(__version__)")
           mkdir -p dmg && cp -R dist/WriteWise.app dmg/ && ln -s /Applications dmg/Applications
           hdiutil create -volname WriteWise -srcfolder dmg -ov -format UDZO "dist/WriteWise-$VER-mac-arm64.dmg"
+      - name: Notarize dmg
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          if [ -n "$APPLE_ID" ] && [ -n "$MACOS_SIGN_IDENTITY" ]; then
+            DMG=$(ls dist/*.dmg)
+            codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$DMG"
+            xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --wait
+            xcrun stapler staple "$DMG"
+          else
+            echo "No Apple credentials: skipping notarization."
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: macos

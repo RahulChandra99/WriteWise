@@ -37,6 +37,19 @@ DEFAULTS = {
     "explain_language": "English",
     "level": "intermediate",
     "start_with_windows": False,                   # "start at login" on every platform
+    # 2.1
+    "preview_on_hover": True,                      # hover a toolbar button to preview its result
+    "use_my_voice": True,                          # rewrites keep the user's learned writing style
+    "app_tones": {"outlook": "formal", "winword": "formal", "word": "formal", "mail": "formal",
+                  "teams": "friendly, professional", "slack": "casual", "discord": "casual",
+                  "whatsapp": "casual", "telegram": "casual", "messages": "casual"},
+    "custom_buttons": [],                          # [{"name", "instruction", "hotkey"}]
+    "excluded_apps": ["1password", "bitwarden", "keepass", "lastpass", "dashlane", "enpass",
+                      "keychain access", "proton pass"],
+    "protect_password_fields": True,
+    "monthly_budget_usd": 0,                       # 0 = no cap
+    "check_updates": True,
+    "review_reminders": True,
 }
 
 _lock = threading.Lock()

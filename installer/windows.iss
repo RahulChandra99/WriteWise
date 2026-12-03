@@ -39,6 +39,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\WriteWise.exe"; Description: "Launch WriteWise"; Flags: nowait postinstall skipifsilent
+; In-app updates run the installer silently: start the new version afterwards.
+Filename: "{app}\WriteWise.exe"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
 Filename: "taskkill"; Parameters: "/F /IM WriteWise.exe"; Flags: runhidden; RunOnceId: "KillWriteWise"

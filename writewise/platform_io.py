@@ -174,6 +174,122 @@ def type_text(backspaces: int, text: str):
     kb.type(text)
 
 
+if IS_WIN:
+    class _CURSORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_ulong), ("flags", ctypes.c_ulong), ("hCursor", ctypes.c_void_p),
+                    ("x", ctypes.c_long), ("y", ctypes.c_long)]
+    user32.LoadCursorW.restype = ctypes.c_void_p
+    _IBEAM = user32.LoadCursorW(None, ctypes.c_void_p(32513))  # IDC_IBEAM
+
+
+def cursor_is_text():
+    """True if the mouse pointer is the text (I-beam) cursor, False if not, None if unknown.
+    Used so the selection bubble only appears when the user is selecting text."""
+    if IS_WIN:
+        try:
+            ci = _CURSORINFO(cbSize=ctypes.sizeof(_CURSORINFO))
+            if user32.GetCursorInfo(ctypes.byref(ci)):
+                return bool(ci.hCursor) and ci.hCursor == _IBEAM
+        except Exception:
+            return None
+    if IS_MAC:
+        try:
+            from AppKit import NSCursor
+            cur, ibeam = NSCursor.currentSystemCursor(), NSCursor.IBeamCursor()
+            if cur is None:
+                return None
+            return tuple(cur.hotSpot()) == tuple(ibeam.hotSpot()) and \
+                tuple(cur.image().size()) == tuple(ibeam.image().size())
+        except Exception:
+            return None
+    return None
+
+
+def undo(handle):
+    """Send Undo (Ctrl/Cmd+Z) to the app we pasted into."""
+    focus(handle)
+    time.sleep(0.2)
+    wait_modifiers_released()
+    _shortcut("z")
+
+
+# ---------------------------------------------------------------- app awareness
+_name_cache = {}
+
+
+def app_name(handle=None) -> str:
+    """Lower-case name of the app owning `handle` (or the focused app): 'outlook', 'slack', 'chrome'..."""
+    handle = handle if handle is not None else foreground()
+    if IS_WIN and handle:
+        try:
+            pid = ctypes.c_ulong()
+            user32.GetWindowThreadProcessId(handle, ctypes.byref(pid))
+            if pid.value in _name_cache:
+                return _name_cache[pid.value]
+            h = kernel32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+            name = ""
+            if h:
+                buf = ctypes.create_unicode_buffer(520)
+                size = ctypes.c_ulong(len(buf))
+                if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                    name = buf.value.replace("\\", "/").rsplit("/", 1)[-1].lower()
+                    if name.endswith(".exe"):
+                        name = name[:-4]
+                kernel32.CloseHandle(h)
+            if len(_name_cache) > 200:
+                _name_cache.clear()
+            _name_cache[pid.value] = name
+            return name
+        except Exception:
+            return ""
+    if IS_MAC and handle is not None:
+        try:
+            return str(handle.localizedName() or "").lower()
+        except Exception:
+            return ""
+    return ""
+
+
+if IS_WIN:
+    class _GUITHREADINFO(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_ulong), ("flags", ctypes.c_ulong), ("hwndActive", ctypes.c_void_p),
+                    ("hwndFocus", ctypes.c_void_p), ("hwndCapture", ctypes.c_void_p),
+                    ("hwndMenuOwner", ctypes.c_void_p), ("hwndMoveSize", ctypes.c_void_p),
+                    ("hwndCaret", ctypes.c_void_p), ("rcCaret", ctypes.c_long * 4)]
+
+_secure_cache = [0.0, False]
+
+
+def secure_field_focused() -> bool:
+    """True when the keyboard focus is in a password box (classic Windows edit boxes, any macOS
+    secure text field). Browsers don't expose this, so web password boxes can't be detected."""
+    now = time.time()
+    if now - _secure_cache[0] < 0.25:
+        return _secure_cache[1]
+    result = False
+    try:
+        if IS_WIN:
+            info = _GUITHREADINFO(cbSize=ctypes.sizeof(_GUITHREADINFO))
+            tid = user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), None)
+            if user32.GetGUIThreadInfo(tid, ctypes.byref(info)) and info.hwndFocus:
+                cls = ctypes.create_unicode_buffer(64)
+                user32.GetClassNameW(ctypes.c_void_p(info.hwndFocus), cls, 64)
+                if "edit" in cls.value.lower():
+                    style = user32.GetWindowLongW(ctypes.c_void_p(info.hwndFocus), -16)
+                    result = bool(style & 0x20)  # ES_PASSWORD
+        elif IS_MAC:
+            from ApplicationServices import (AXUIElementCopyAttributeValue, AXUIElementCreateSystemWide,
+                                             kAXFocusedUIElementAttribute, kAXSubroleAttribute)
+            err, el = AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute, None)
+            if not err and el is not None:
+                err, sub = AXUIElementCopyAttributeValue(el, kAXSubroleAttribute, None)
+                result = not err and sub == "AXSecureTextField"
+    except Exception:
+        result = False
+    _secure_cache[:] = [now, result]
+    return result
+
+
 def accessibility_ok() -> bool:
     """macOS needs Accessibility + Input Monitoring permission for global hotkeys."""
     if not IS_MAC:

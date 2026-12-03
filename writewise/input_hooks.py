@@ -55,6 +55,7 @@ class Hooks:
         self.kl = None
         self.ml = None
         self._press = None
+        self._press_text = None
         self._last_release = (0, 0, 0)
 
     def set_hotkeys(self, mapping):
@@ -80,6 +81,9 @@ class Hooks:
         if injected:  # never autocorrect synthetic typing (including our own corrections)
             return
         ac = self.app.autocorrect
+        if self.app.private_context():  # password box or an excluded app: don't watch typing
+            ac.reset()
+            return
         if mods - {"shift"}:
             ac.reset()
             return
@@ -125,6 +129,7 @@ class Hooks:
             return
         if pressed:
             self._press = (x, y)
+            self._press_text = pio.cursor_is_text() if self.app.cfg["selection_bubble"] else None
             self.app.autocorrect.reset()
             return
         if not self.app.cfg["selection_bubble"] or not self._press:
@@ -133,10 +138,17 @@ class Hooks:
         now = time.time()
         lt, lx, ly = self._last_release
         self._last_release = (now, x, y)
-        dragged = abs(x - px) + abs(y - py) > 14
+        dragged = abs(x - px) + abs(y - py) > 20
         double = now - lt < 0.45 and abs(x - lx) + abs(y - ly) < 6
-        if (dragged or double) and not pio.is_own_app(pio.foreground()):
-            self.app.post(self.app.show_bubble)
+        if not (dragged or double):
+            return
+        # Only when the pointer was the text cursor (I-beam): dragging windows, files or scrollbars,
+        # or double-clicking icons, no longer brings the bubble up.
+        if self._press_text is False and pio.cursor_is_text() is False:
+            return
+        if pio.is_own_app(pio.foreground()) or self.app.private_context():
+            return
+        self.app.post(self.app.show_bubble)
 
     # -------------------------------------------------------- lifecycle
     def start(self):

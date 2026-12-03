@@ -2,11 +2,13 @@
 import os
 import sys
 import threading
+import time
 
-from PySide6.QtCore import QLockFile, QObject, Qt, Signal
-from PySide6.QtGui import QAction, QActionGroup, QCursor
+from PySide6.QtCore import QLockFile, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QActionGroup, QCursor, QDesktopServices
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
+from . import offline, updater
 from . import platform_io as pio
 from . import widgets as W
 from .ai import Coach
@@ -27,6 +29,8 @@ class App:
         self.cfg = Config()
         self.progress = Progress()
         self.coach = Coach(self.cfg)
+        self.coach.voice_profile = self.progress.data.get("voice_profile", "")
+        self._voice_busy = False
         self.toasts = []
         self.paused = False
         self.busy = False
@@ -67,8 +71,8 @@ class App:
         threading.Thread(target=runner, daemon=True).start()
 
     # ------------------------------------------------------------ toasts
-    def toast(self, text, role=None, ms=3000):
-        W.Toast(self, text, role, ms)
+    def toast(self, text, role=None, ms=3000, action=None):
+        W.Toast(self, text, role, ms, action)
 
     def error(self, text):
         W.Toast(self, text, "bad", 6000)
@@ -81,6 +85,17 @@ class App:
                 pass
         self.bubble = W.Bubble(self, QCursor.pos())
 
+    # ------------------------------------------------------------ privacy
+    def excluded_app(self, name):
+        name = (name or "").lower()
+        return next((a for a in (self.cfg["excluded_apps"] or []) if a and a.lower() in name), None) if name else None
+
+    def private_context(self) -> bool:
+        """True while typing in a password box or an excluded app (checked on every key press)."""
+        if self.cfg["protect_password_fields"] and pio.secure_field_focused():
+            return True
+        return bool(self.cfg["excluded_apps"]) and bool(self.excluded_app(pio.app_name()))
+
     # ------------------------------------------------------------ triggers
     def _grab(self, then):
         if self.busy:
@@ -90,6 +105,13 @@ class App:
         def work():
             try:
                 handle = pio.foreground()
+                name = pio.app_name(handle)
+                if self.excluded_app(name):
+                    self.post(self.toast, f"WriteWise is off in {name} (Settings → Privacy).")
+                    return
+                if self.cfg["protect_password_fields"] and pio.secure_field_focused():
+                    self.post(self.toast, "That's a password box, so WriteWise won't read it.")
+                    return
                 text = pio.copy_selection()
             finally:
                 self.busy = False
@@ -98,24 +120,48 @@ class App:
             elif len(text) > 12000:
                 self.post(self.error, "That's a lot of text. Try a smaller piece (under ~12,000 characters).")
             else:
-                self.post(lambda: then(text, handle, QCursor.pos()))
+                self.post(lambda: then(text, handle, QCursor.pos(), name))
         threading.Thread(target=work, daemon=True).start()
 
     def trigger_menu_threaded(self):
-        self._grab(lambda t, h, p: W.Pill(self, t, h, p))
+        self._grab(lambda t, h, p, a: W.Pill(self, t, h, p, a))
 
     def trigger_fix_threaded(self):
         action = "practice" if self.cfg["practice_first"] else "fix"
-        self._grab(lambda t, h, p: self.run_action(action, t, h, pt=p))
+        self._grab(lambda t, h, p, a: self.run_action(action, t, h, pt=p, app_name=a))
 
-    def run_action(self, action, text, handle, extra="", pt=None, pill=None):
-        if not self.cfg.has_credentials():
+    def trigger_custom_threaded(self, instruction):
+        self._grab(lambda t, h, p, a: self.run_action("custom", t, h, instruction, pt=p, app_name=a))
+
+    def ai_ready(self):
+        return self.cfg.has_credentials()
+
+    def _show_result(self, action, text, r, handle, pt):
+        ai_action = "fix" if action == "practice" else action
+        self.progress.record_result(ai_action, r)
+        if ai_action == "fix" and self.cfg["learn_personal_typos"] and not r.get("offline"):
+            self.progress.learn_typos(r.get("changes", []))
+        if action == "practice":
+            W.PracticeCard(self, text, r, handle, pt)
+        else:
+            W.ResultCard(self, action, text, r, handle, pt)
+
+    def offline_result(self, text):
+        return offline.check(text, self.progress.data["typos"] if self.cfg["learn_personal_typos"] else {})
+
+    def run_action(self, action, text, handle, extra="", pt=None, pill=None, app_name=""):
+        pt = pt or QCursor.pos()
+        if not self.ai_ready():
             if pill:
                 pill.close()
-            self.open_settings("Add your Anthropic API key to use the AI features. Autocorrect works without it.")
+            if action in ("fix", "practice"):
+                self._show_result(action, text, self.offline_result(text), handle, pt)
+                self.toast("Offline check. Add an API key in Settings for full grammar help.", ms=4000)
+            else:
+                self.open_settings("Add your Anthropic API key to use the AI features. Fix and autocorrect "
+                                   "work without it.")
             return
-        pt = pt or QCursor.pos()
-        msg = {"explain": "Reading", "reply": "Writing a reply", "practice": "Finding mistakes"}.get(action, "Thinking")
+        msg = {"explain": "Reading", "reply": "Writing replies", "practice": "Finding mistakes"}.get(action, "Thinking")
         loader = pill or W.Loading(self, pt, msg)
         loader.loading(msg)
 
@@ -127,7 +173,13 @@ class App:
 
         def err(e):
             stop()
-            self.error(str(e))
+            kind = getattr(e, "kind", "")
+            if action in ("fix", "practice") and kind in ("network", "budget"):
+                self._show_result(action, text, self.offline_result(text), handle, pt)
+                self.toast(("No connection" if kind == "network" else "AI budget reached")
+                           + ", so this is the offline check.", "warn", 5000)
+            else:
+                self.error(str(e))
 
         if action == "explain":
             def done(r):
@@ -138,20 +190,102 @@ class App:
             return
 
         ai_action = "fix" if action == "practice" else action
+        last = [0.0]
+
+        def on_partial(s):
+            # Called from the worker thread for every streamed chunk; throttle UI updates.
+            now = time.time()
+            if action != "practice" and now - last[0] > 0.06:
+                last[0] = now
+                self.post(loader.partial, s)
 
         def done(r):
             stop()
-            self.progress.record_result(ai_action, r)
-            if ai_action == "fix" and self.cfg["learn_personal_typos"]:
-                self.progress.learn_typos(r.get("changes", []))
-            if action == "practice":
-                W.PracticeCard(self, text, r, handle, pt)
-            else:
-                W.ResultCard(self, action, text, r, handle, pt)
-        self.run_async(lambda: self.coach.rewrite(ai_action, text, extra), done, err)
+            self._show_result(action, text, r, handle, pt)
+        self.run_async(lambda: self.coach.rewrite(ai_action, text, extra, app_name, on_partial), done, err)
 
     def paste(self, handle, text):
-        threading.Thread(target=pio.paste_text, args=(handle, text), daemon=True).start()
+        def work():
+            pio.paste_text(handle, text)
+            self.post(self.toast, "Replaced", None, 7000, ("Undo", lambda: self.undo(handle)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def undo(self, handle):
+        threading.Thread(target=pio.undo, args=(handle,), daemon=True).start()
+
+    # ------------------------------------------------------------ your voice
+    def accepted_text(self, text):
+        """The user used this text (Replace, Copy reply, Use mine): learn their style from it."""
+        self.progress.add_voice_sample(text)
+        if (self.cfg["use_my_voice"] and self.ai_ready() and not self._voice_busy
+                and self.progress.voice_needs_update()):
+            self._voice_busy = True
+            samples = list(self.progress.data["voice_samples"])
+
+            def done(profile):
+                self._voice_busy = False
+                self.progress.set_voice_profile(profile)
+                self.coach.voice_profile = profile
+
+            def failed(e):
+                self._voice_busy = False
+            self.run_async(lambda: self.coach.learn_voice(samples), done, failed)
+
+    # ------------------------------------------------------------ review + weekly report
+    def open_review(self):
+        W.ReviewWindow(self)
+
+    def _reminders(self):
+        if not self.cfg["review_reminders"]:
+            return
+        today = time.strftime("%Y-%m-%d")
+        due = len(self.progress.due_cards())
+        if due and self.progress.meta("review_reminded") != today:
+            self.progress.set_meta("review_reminded", today)
+            self.toast(f"{due} card{'s' if due != 1 else ''} to review. Takes about a minute.", None, 12000,
+                       ("Review", self.open_review))
+            return
+        last = self.progress.meta("weekly_shown", "")
+        week = time.strftime("%G-W%V")
+        if time.localtime().tm_wday == 0 and last != week and self.progress.data["sessions"]:
+            self.progress.set_meta("weekly_shown", week)
+            self.toast("Your weekly writing report is ready.", None, 12000, ("Open", self.open_dashboard))
+
+    # ------------------------------------------------------------ updates
+    def check_updates(self, manual=False):
+        if not manual:
+            if not self.cfg["check_updates"]:
+                return
+            last = float(self.progress.meta("update_checked", 0) or 0)
+            if time.time() - last < 20 * 3600:
+                return
+        self.progress.set_meta("update_checked", time.time())
+        if manual:
+            self.toast("Checking for updates…")
+
+        def done(info):
+            if info:
+                self.toast(f"WriteWise {info['version']} is available.", None, 20000,
+                           ("Update", lambda: self.install_update(info)))
+            elif manual:
+                self.toast("You have the latest version.")
+
+        def failed(e):
+            if manual:
+                self.error(f"Couldn't check for updates: {e}")
+        self.run_async(updater.latest, done, failed)
+
+    def install_update(self, info):
+        if updater.can_self_install() and info.get("setup"):
+            self.toast("Downloading the update…", None, 60000)
+
+            def done(_):
+                self.quit()
+
+            self.run_async(lambda: updater.download_and_run(info["setup"]), done,
+                           lambda e: self.error(f"Update failed: {e}"))
+        else:
+            QDesktopServices.openUrl(QUrl(info["url"]))
 
     # ------------------------------------------------------------ autocorrect
     def _on_autocorrect(self, wrong, right, mode):
@@ -181,12 +315,16 @@ class App:
 
     def apply_settings(self):
         self.apply_theme()
-        self.hooks.set_hotkeys({
+        keys = {
             self.cfg["hotkey_menu"]: self.trigger_menu_threaded,
             self.cfg["hotkey_fix"]: self.trigger_fix_threaded,
             self.cfg["hotkey_dashboard"]: lambda: self.post(self.open_dashboard),
             self.cfg["hotkey_toggle_autocorrect"]: self.toggle_autocorrect,
-        })
+        }
+        for c in self.cfg["custom_buttons"] or []:
+            if c.get("hotkey") and c.get("instruction") and c["hotkey"] not in keys:
+                keys[c["hotkey"]] = lambda i=c["instruction"]: self.trigger_custom_threaded(i)
+        self.hooks.set_hotkeys(keys)
         try:
             set_start_at_login(bool(self.cfg["start_with_windows"]))
         except Exception:
@@ -199,6 +337,7 @@ class App:
         self.tray.setToolTip("WriteWise")
         m = QMenu()
         m.addAction("Progress and lessons", self.open_dashboard)
+        self.review_action = m.addAction("Review", self.open_review)
         m.addAction("Settings", self.open_settings)
         m.addSeparator()
         ac = m.addMenu("Autocorrect while typing")
@@ -217,7 +356,9 @@ class App:
         m.addSeparator()
         self.hint_action = m.addAction("")
         self.hint_action.setEnabled(False)
+        m.addAction("Check for updates", lambda: self.check_updates(manual=True))
         m.addAction("Quit WriteWise", self.quit)
+        m.aboutToShow.connect(self._refresh_tray)
         self.tray.setContextMenu(m)
         self.tray.activated.connect(lambda reason: reason == QSystemTrayIcon.Trigger and not pio.IS_MAC
                                     and self.open_dashboard())
@@ -236,6 +377,8 @@ class App:
         self.pause_action.setChecked(self.paused)
         mod = "Option" if pio.IS_MAC else "Ctrl"
         self.hint_action.setText(f"Menu: {self.cfg['hotkey_menu']} or {mod}+right-click")
+        due = len(self.progress.due_cards())
+        self.review_action.setText(f"Review ({due} due)" if due else "Review")
 
     def quit(self):
         self.hooks.stop()
@@ -255,9 +398,16 @@ class App:
             QMessageBox.information(None, "WriteWise", "WriteWise needs Accessibility and Input Monitoring "
                                     "permission to read selected text and listen for shortcuts.\n\nOpen System "
                                     "Settings → Privacy & Security, enable WriteWise in both lists, then restart it.")
+        # Review reminders / weekly report shortly after start and every 3 hours; daily update check.
+        self._timers = [QTimer(interval=3 * 3600 * 1000, timeout=self._reminders),
+                        QTimer(interval=6 * 3600 * 1000, timeout=self.check_updates)]
+        for tm in self._timers:
+            tm.start()
+        QTimer.singleShot(25_000, self._reminders)
+        QTimer.singleShot(40_000, self.check_updates)
         if not self.cfg.has_credentials():
             self.open_settings("Welcome. Add your Anthropic API key to turn on the AI features. "
-                               "Autocorrect already works without it.")
+                               "Autocorrect and the offline check already work without it.")
         else:
             mod = "Option" if pio.IS_MAC else "Ctrl"
             self.toast(f"WriteWise is running. Select text, then {self.cfg['hotkey_menu']} or {mod}+right-click.")

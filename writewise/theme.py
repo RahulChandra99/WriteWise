@@ -100,6 +100,9 @@ def stylesheet(t: dict) -> str:
     QPushButton[kind="pill-active"] {{ background: {t['accent']}; color: {t['on_accent']}; }}
     QPushButton[kind="swatch"] {{ border: 1px solid {t['border']}; border-radius: 10px; padding: 10px; text-align: left; }}
     QPushButton[kind="swatch"]:checked {{ border: 2px solid {t['accent']}; }}
+    QPushButton[kind="tab"] {{ border: 1px solid {t['border']}; border-radius: 13px; padding: 5px 12px;
+        color: {t['muted']}; }}
+    QPushButton[kind="tab"]:checked {{ background: {t['accent']}; color: {t['on_accent']}; border-color: {t['accent']}; }}
     QTextEdit, QLineEdit, QComboBox {{ background: {t['surface']}; border: 1px solid {t['border']};
         border-radius: 10px; padding: 8px; selection-background-color: {t['accent']};
         selection-color: {t['on_accent']}; }}
