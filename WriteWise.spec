@@ -1,7 +1,8 @@
 # PyInstaller spec for Windows and macOS.  Build with:  pyinstaller WriteWise.spec
 import sys
 
-from writewise import __version__
+sys.path.insert(0, SPECPATH)  # noqa: F821  (SPECPATH is injected by PyInstaller)
+from writewise import __version__  # noqa: E402
 
 IS_MAC = sys.platform == "darwin"
 ICON = "build/WriteWise.icns" if IS_MAC else "build/WriteWise.ico"
