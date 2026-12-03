@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+dmg/
+*.spec.bak
+WriteWise.ico
+.DS_Store
+config.json
+progress.json
