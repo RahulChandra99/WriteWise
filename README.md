@@ -1,5 +1,3 @@
-<p align="center"><img src="docs/screenshots/midnight-pill.png" width="330" alt="WriteWise quick toolbar"></p>
-
 <h1 align="center">WriteWise</h1>
 <p align="center">A minimalist AI writing coach that works in every app on Windows and macOS.<br>
 Select text, fix it, and learn why. Or fix it yourself with hints.</p>
@@ -9,7 +7,7 @@ Select text, fix it, and learn why. Or fix it yourself with hints.</p>
   <a href="../../releases/latest"><b>Download for macOS</b></a>
 </p>
 
----
+<p align="center"><img src="docs/hero.png" alt="WriteWise toolbar, result card and practice mode"></p>
 
 WriteWise sits quietly in your system tray (or menu bar) and works in any app where you can select text: browsers, Word, Outlook, Slack, WhatsApp, Notion, VS Code. Unlike a plain grammar fixer, it teaches. Every change comes with the rule behind it, and **practice mode** shows you *where* the mistakes are with hints, so you write the fix yourself.
 

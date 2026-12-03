@@ -1,0 +1,13 @@
+{
+  "category": "apps",
+  "title": "WriteWise",
+  "summary": "A minimalist AI writing coach for Windows and macOS. Select text in any app to fix it, improve it or draft a polite reply, and learn why each change was made.",
+  "highlights": [
+    "System-wide hotkeys, modifier + right-click and a selection bubble that work in every app",
+    "Practice mode hints at mistakes instead of fixing them, then checks your own rewrite",
+    "Offline autocorrect with a coach mode, progress dashboard and AI mini-lessons",
+    "Qt UI with six themes, packaged with a Windows installer and macOS .dmg built by GitHub Actions"
+  ],
+  "tags": ["Python", "Qt", "Claude API", "Windows", "macOS"],
+  "image": "docs/hero.png"
+}
